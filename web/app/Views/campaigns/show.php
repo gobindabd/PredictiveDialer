@@ -91,6 +91,12 @@ $isBusy    = $cs === 'stopping';
             <input type="hidden" name="campaign_id" value="<?= (int) $campaign['id'] ?>">
             <button class="secondary"><i class="bi bi-arrow-repeat me-1"></i>Reuse dialed leads</button>
         </form>
+        <form class="inline" method="post" action="/leads/reset-failed"
+              onsubmit="return confirm('Reset all failed leads to pending? Call history is kept.');">
+            <input type="hidden" name="_csrf" value="<?= htmlspecialchars(Csrf::token()) ?>">
+            <input type="hidden" name="campaign_id" value="<?= (int) $campaign['id'] ?>">
+            <button class="secondary"><i class="bi bi-arrow-clockwise me-1"></i>Reuse failed calls</button>
+        </form>
     </div>
 </section>
 <script>

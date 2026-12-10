@@ -57,6 +57,17 @@ class LeadController extends Controller
         }
     }
 
+    public function resetFailed(): void
+    {
+        $this->requireRole(['admin', 'manager']);
+        Csrf::verify($_POST['_csrf'] ?? null);
+
+        $campaignId = (int) ($_POST['campaign_id'] ?? 0);
+        $count = (new LeadService($this->db))->resetFailedLeads($campaignId);
+
+        header('Location: /campaigns/show?id=' . $campaignId . '&notice=' . urlencode($count . ' failed leads reset to pending'));
+    }
+
     public function resetCampaign(): void
     {
         $this->requireRole(['admin', 'manager']);

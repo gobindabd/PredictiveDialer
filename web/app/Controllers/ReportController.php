@@ -3,10 +3,12 @@
 namespace App\Controllers;
 
 use App\Core\Controller;
+use App\Core\XlsxWriter;
 
 class ReportController extends Controller
 {
-    private const PER_PAGE = 50;
+    private const PER_PAGE           = 20;
+    private const ALL_CALLS_PER_PAGE = 20;
 
     public function dtmf(): void
     {
@@ -17,7 +19,8 @@ class ReportController extends Controller
         $campaignId  = (int) ($_GET['campaign_id'] ?? 0);
         $dtmfDigit   = $_GET['dtmf_digit'] ?? '';
         $phoneSearch = trim($_GET['phone'] ?? '');
-        $page        = max(1, (int) ($_GET['page'] ?? 1));
+        $page        = max(1, (int) ($_GET['page']       ?? 1));
+        $callsPage   = max(1, (int) ($_GET['calls_page'] ?? 1));
 
         // Sanitise digit — must be a single 0-9 character or empty (= all)
         if ($dtmfDigit !== '' && !preg_match('/^[0-9]$/', $dtmfDigit)) {
@@ -37,8 +40,12 @@ class ReportController extends Controller
             'SELECT id, name FROM campaigns ORDER BY name'
         );
 
-        if (isset($_GET['export']) && $_GET['export'] === 'csv') {
-            $this->exportCsv($whereSql, $params);
+        if (isset($_GET['export'])) {
+            match ($_GET['export']) {
+                'csv'  => $this->exportCsv($whereSql, $params),
+                'xlsx' => $this->exportXlsx($whereSql, $params),
+                default => null,
+            };
             return;
         }
 
@@ -60,7 +67,22 @@ class ReportController extends Controller
             $callsParams
         ) ?: [];
 
-        // ── All-calls rows (most recent 200, no DTMF join required) ───────────
+        // ── All-calls pagination ──────────────────────────────────────────────
+        $allCallsCountRow = $this->db->fetch(
+            "SELECT COUNT(*) AS cnt
+             FROM calls ca
+             JOIN leads     l ON l.id  = ca.lead_id
+             JOIN campaigns c ON c.id  = ca.campaign_id
+             LEFT JOIN vendors v ON v.id = ca.vendor_id
+             $callsWhere",
+            $callsParams
+        );
+        $allCallsTotal      = (int) ($allCallsCountRow['cnt'] ?? 0);
+        $allCallsTotalPages = max(1, (int) ceil($allCallsTotal / self::ALL_CALLS_PER_PAGE));
+        $callsPage          = min($callsPage, $allCallsTotalPages);
+        $callsOffset        = ($callsPage - 1) * self::ALL_CALLS_PER_PAGE;
+
+        // ── All-calls rows (paginated, no DTMF join required) ────────────────
         $allCallsRows = $this->db->fetchAll(
             "SELECT
                 l.id            AS lead_id,
@@ -80,7 +102,7 @@ class ReportController extends Controller
              LEFT JOIN vendors v ON v.id = ca.vendor_id
              $callsWhere
              ORDER BY ca.dialed_at DESC
-             LIMIT 200",
+             LIMIT " . self::ALL_CALLS_PER_PAGE . " OFFSET $callsOffset",
             $callsParams
         );
 
@@ -89,16 +111,18 @@ class ReportController extends Controller
         // double-counting duration when a call has multiple DTMF rows.
         $summary = $this->db->fetch(
             "SELECT
-                COUNT(*)                        AS total_calls,
-                COALESCE(SUM(billsec), 0)       AS total_duration,
-                COALESCE(SUM(total_yes), 0)     AS total_yes,
-                COALESCE(SUM(total_no), 0)      AS total_no
+                COUNT(*)                                AS total_calls,
+                COALESCE(SUM(billsec), 0)               AS total_duration,
+                COALESCE(SUM(total_yes), 0)             AS total_yes,
+                COALESCE(SUM(total_no), 0)              AS total_no,
+                COALESCE(SUM(total_other), 0)           AS total_other
              FROM (
                  SELECT
                      cd.call_id,
-                     MAX(ca.billsec)             AS billsec,
-                     SUM(cd.digit = '1')         AS total_yes,
-                     SUM(cd.digit = '2')         AS total_no
+                     MAX(ca.billsec)                     AS billsec,
+                     SUM(cd.digit = '1')                 AS total_yes,
+                     SUM(cd.digit = '2')                 AS total_no,
+                     SUM(cd.digit NOT IN ('1', '2'))     AS total_other
                  FROM call_dtmf cd
                  JOIN calls ca ON ca.id = cd.call_id
                  JOIN leads  l  ON l.id  = cd.lead_id
@@ -108,7 +132,7 @@ class ReportController extends Controller
                  GROUP BY cd.call_id
              ) AS per_call",
             $params
-        ) ?: ['total_calls' => 0, 'total_duration' => 0, 'total_yes' => 0, 'total_no' => 0];
+        ) ?: ['total_calls' => 0, 'total_duration' => 0, 'total_yes' => 0, 'total_no' => 0, 'total_other' => 0];
 
         // ── Pagination ────────────────────────────────────────────────────────
         $countRow = $this->db->fetch(
@@ -154,20 +178,24 @@ class ReportController extends Controller
         );
 
         $this->view('reports/dtmf', [
-            'rows'         => $rows,
-            'summary'      => $summary,
-            'allSummary'   => $allSummary,
-            'allCallsRows' => $allCallsRows,
-            'campaigns'    => $campaigns,
-            'total'        => $total,
-            'page'         => $page,
-            'perPage'      => self::PER_PAGE,
-            'totalPages'   => $totalPages,
-            'dateFrom'     => $dateFrom,
-            'dateTo'       => $dateTo,
-            'campaignId'   => $campaignId,
-            'dtmfDigit'    => $dtmfDigit,
-            'phoneSearch'  => $phoneSearch,
+            'rows'               => $rows,
+            'summary'            => $summary,
+            'allSummary'         => $allSummary,
+            'allCallsRows'       => $allCallsRows,
+            'allCallsTotal'      => $allCallsTotal,
+            'allCallsPage'       => $callsPage,
+            'allCallsPerPage'    => self::ALL_CALLS_PER_PAGE,
+            'allCallsTotalPages' => $allCallsTotalPages,
+            'campaigns'          => $campaigns,
+            'total'              => $total,
+            'page'               => $page,
+            'perPage'            => self::PER_PAGE,
+            'totalPages'         => $totalPages,
+            'dateFrom'           => $dateFrom,
+            'dateTo'             => $dateTo,
+            'campaignId'         => $campaignId,
+            'dtmfDigit'          => $dtmfDigit,
+            'phoneSearch'        => $phoneSearch,
         ]);
     }
 
@@ -348,5 +376,86 @@ class ReportController extends Controller
 
         fclose($out);
         exit;
+    }
+
+    /**
+     * Stream the full filtered result set as an Excel (.xlsx) download.
+     */
+    private function exportXlsx(string $whereSql, array $params): void
+    {
+        $rows = $this->db->fetchAll(
+            "SELECT
+                l.id            AS lead_id,
+                l.phone_number,
+                l.first_name,
+                l.last_name,
+                c.name          AS campaign_name,
+                ca.dialed_at,
+                ca.answered_at,
+                ca.ended_at,
+                ca.billsec,
+                cd.digit,
+                cd.sequence_no,
+                COALESCE(ca.disposition, ca.status) AS call_status,
+                v.trunk_name,
+                v.name          AS vendor_name
+             FROM call_dtmf cd
+             JOIN calls ca ON ca.id = cd.call_id
+             JOIN leads  l  ON l.id  = cd.lead_id
+             JOIN campaigns c ON c.id = ca.campaign_id
+             LEFT JOIN vendors v ON v.id = ca.vendor_id
+             $whereSql
+             ORDER BY ca.dialed_at DESC",
+            $params
+        );
+
+        $xlsx = new XlsxWriter();
+
+        $xlsx->addRow([
+            'Lead ID',
+            'Phone Number',
+            'First Name',
+            'Last Name',
+            'Campaign',
+            'Dialed Time',
+            'Answered Time',
+            'End Time',
+            'Duration (sec)',
+            'DTMF Digit',
+            'Response',
+            'Sequence',
+            'Call Status',
+            'Trunk',
+            'Vendor',
+        ]);
+
+        foreach ($rows as $row) {
+            $digit    = (string) ($row['digit'] ?? '');
+            $response = match ($digit) {
+                '1'     => 'YES',
+                '2'     => 'NO',
+                default => $digit,
+            };
+
+            $xlsx->addRow([
+                $row['lead_id'],
+                $row['phone_number'],
+                $row['first_name']  ?? '',
+                $row['last_name']   ?? '',
+                $row['campaign_name'],
+                $row['dialed_at']   ?? '',
+                $row['answered_at'] ?? '',
+                $row['ended_at']    ?? '',
+                $row['billsec'],
+                $digit,
+                $response,
+                $row['sequence_no'],
+                $row['call_status'] ?? '',
+                $row['trunk_name']  ?? '',
+                $row['vendor_name'] ?? '',
+            ]);
+        }
+
+        $xlsx->download('call_responses_' . date('Ymd_His') . '.xlsx');
     }
 }

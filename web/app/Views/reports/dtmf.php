@@ -49,8 +49,9 @@ $statusClass = static function (?string $status): string {
 };
 
 // Build a query string that preserves all active filters plus arbitrary overrides.
+// Both page cursors are included so navigating one section never resets the other.
 $filterParams = static function (array $overrides = []) use (
-    $dateFrom, $dateTo, $campaignId, $dtmfDigit, $phoneSearch
+    $dateFrom, $dateTo, $campaignId, $dtmfDigit, $phoneSearch, $page, $allCallsPage
 ): string {
     $base = array_filter([
         'date_from'   => $dateFrom,
@@ -58,6 +59,8 @@ $filterParams = static function (array $overrides = []) use (
         'campaign_id' => $campaignId ?: null,
         'dtmf_digit'  => $dtmfDigit,
         'phone'       => $phoneSearch,
+        'page'        => $page > 1 ? $page : null,
+        'calls_page'  => $allCallsPage > 1 ? $allCallsPage : null,
     ], fn($v) => $v !== null && $v !== '' && $v !== 0);
 
     return http_build_query(array_merge($base, $overrides));
@@ -71,6 +74,7 @@ $totalCalls    = (int) ($summary['total_calls']    ?? 0);
 $totalDuration = (int) ($summary['total_duration'] ?? 0);
 $totalYes      = (int) ($summary['total_yes']      ?? 0);
 $totalNo       = (int) ($summary['total_no']       ?? 0);
+$totalOther    = (int) ($summary['total_other']    ?? 0);
 
 // All-calls summary shorthand
 $acTotal     = (int) ($allSummary['total_calls']     ?? 0);
@@ -105,11 +109,20 @@ $digitLabel = static function (string $digit): string {
         </p>
     </div>
     <?php if ($totalCalls > 0): ?>
-        <a class="btn btn-outline-primary"
-           href="/reports/dtmf?<?= htmlspecialchars($filterParams(['export' => 'csv'])) ?>">
-            <i class="bi bi-download me-1"></i>
-            Export CSV
-        </a>
+        <div style="display:flex;gap:8px;align-items:center;">
+            <a class="btn btn-outline-primary"
+               href="/reports/dtmf?<?= htmlspecialchars($filterParams(['export' => 'xlsx'])) ?>"
+               title="Export Call Responses to Excel">
+                <i class="bi bi-file-earmark-excel me-1"></i>
+                Export Excel
+            </a>
+            <a class="btn btn-outline-primary"
+               href="/reports/dtmf?<?= htmlspecialchars($filterParams(['export' => 'csv'])) ?>"
+               title="Export Call Responses to CSV">
+                <i class="bi bi-filetype-csv me-1"></i>
+                Export CSV
+            </a>
+        </div>
     <?php endif; ?>
 </div>
 
@@ -172,10 +185,22 @@ $digitLabel = static function (string $digit): string {
 
 <!-- ── All Calls section ─────────────────────────────────────────────────── -->
 <div class="panel">
+    <?php
+    $acFrom = ($allCallsPage - 1) * $allCallsPerPage + 1;
+    $acTo   = min($allCallsPage * $allCallsPerPage, $allCallsTotal);
+    ?>
     <div class="section-title mb-3">
         <div>
             <h2>All Calls</h2>
-            <p class="section-kicker">Every dialed call in the selected date range — regardless of key-press response</p>
+            <?php if ($allCallsTotal > 0): ?>
+                <p class="section-kicker">
+                    Showing <?= number_format($acFrom) ?>–<?= number_format($acTo) ?>
+                    of <?= number_format($allCallsTotal) ?> call<?= $allCallsTotal !== 1 ? 's' : '' ?>
+                    &mdash; every dialed call regardless of key-press response
+                </p>
+            <?php else: ?>
+                <p class="section-kicker">No calls found in the selected date range.</p>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -271,8 +296,63 @@ $digitLabel = static function (string $digit): string {
                 </tbody>
             </table>
         </div>
-        <?php if (count($allCallsRows) >= 200): ?>
-            <p class="subtle mt-2" style="font-size:12px;">Showing the 200 most recent calls. Use date filters to narrow the range.</p>
+        <!-- ── All Calls Pagination ───────────────────────────────────────── -->
+        <?php if ($allCallsTotalPages > 1): ?>
+            <nav class="mt-3 d-flex align-items-center justify-content-between">
+                <span class="text-muted" style="font-size:13px;">
+                    Page <?= $allCallsPage ?> of <?= $allCallsTotalPages ?>
+                </span>
+                <ul class="pagination mb-0">
+                    <li class="page-item <?= $allCallsPage <= 1 ? 'disabled' : '' ?>">
+                        <a class="page-link"
+                           href="/reports/dtmf?<?= htmlspecialchars($filterParams(['calls_page' => $allCallsPage - 1])) ?>">
+                            <i class="bi bi-chevron-left"></i>
+                        </a>
+                    </li>
+
+                    <?php
+                    $acWindow = 3;
+                    $acStart  = max(1, $allCallsPage - $acWindow);
+                    $acEnd    = min($allCallsTotalPages, $allCallsPage + $acWindow);
+                    if ($acStart > 1): ?>
+                        <li class="page-item">
+                            <a class="page-link"
+                               href="/reports/dtmf?<?= htmlspecialchars($filterParams(['calls_page' => 1])) ?>">1</a>
+                        </li>
+                        <?php if ($acStart > 2): ?>
+                            <li class="page-item disabled"><span class="page-link">…</span></li>
+                        <?php endif; ?>
+                    <?php endif; ?>
+
+                    <?php for ($p = $acStart; $p <= $acEnd; $p++): ?>
+                        <li class="page-item <?= $p === $allCallsPage ? 'active' : '' ?>">
+                            <a class="page-link"
+                               href="/reports/dtmf?<?= htmlspecialchars($filterParams(['calls_page' => $p])) ?>">
+                                <?= $p ?>
+                            </a>
+                        </li>
+                    <?php endfor; ?>
+
+                    <?php if ($acEnd < $allCallsTotalPages): ?>
+                        <?php if ($acEnd < $allCallsTotalPages - 1): ?>
+                            <li class="page-item disabled"><span class="page-link">…</span></li>
+                        <?php endif; ?>
+                        <li class="page-item">
+                            <a class="page-link"
+                               href="/reports/dtmf?<?= htmlspecialchars($filterParams(['calls_page' => $allCallsTotalPages])) ?>">
+                                <?= $allCallsTotalPages ?>
+                            </a>
+                        </li>
+                    <?php endif; ?>
+
+                    <li class="page-item <?= $allCallsPage >= $allCallsTotalPages ? 'disabled' : '' ?>">
+                        <a class="page-link"
+                           href="/reports/dtmf?<?= htmlspecialchars($filterParams(['calls_page' => $allCallsPage + 1])) ?>">
+                            <i class="bi bi-chevron-right"></i>
+                        </a>
+                    </li>
+                </ul>
+            </nav>
         <?php endif; ?>
     <?php endif; ?>
 </div>
@@ -490,11 +570,8 @@ $digitLabel = static function (string $digit): string {
             </strong>
             <span style="color:var(--ok);"><?= number_format($totalYes) ?></span>
             <div style="font-size:12px; color:var(--muted); margin-top:4px;">
-                <?php if ($totalCalls > 0): ?>
-                    <?= number_format($totalYes / $totalCalls * 100, 1) ?>% of calls
-                <?php else: ?>
-                    —
-                <?php endif; ?>
+                <?php $totalDtmf = $totalYes + $totalNo + $totalOther; ?>
+                <?= $totalDtmf > 0 ? number_format($totalYes / $totalDtmf * 100, 1) . '% of responses' : '—' ?>
             </div>
         </div>
 
@@ -505,22 +582,32 @@ $digitLabel = static function (string $digit): string {
             </strong>
             <span style="color:var(--danger);"><?= number_format($totalNo) ?></span>
             <div style="font-size:12px; color:var(--muted); margin-top:4px;">
-                <?php if ($totalCalls > 0): ?>
-                    <?= number_format($totalNo / $totalCalls * 100, 1) ?>% of calls
-                <?php else: ?>
-                    —
-                <?php endif; ?>
+                <?php $totalDtmf = $totalYes + $totalNo + $totalOther; ?>
+                <?= $totalDtmf > 0 ? number_format($totalNo / $totalDtmf * 100, 1) . '% of responses' : '—' ?>
+            </div>
+        </div>
+
+        <!-- Others -->
+        <div class="metric" style="border-left:4px solid #f59e0b;">
+            <strong style="color:#f59e0b;">
+                <i class="bi bi-question-circle-fill me-1"></i>Others
+            </strong>
+            <span style="color:#f59e0b;"><?= number_format($totalOther) ?></span>
+            <div style="font-size:12px; color:var(--muted); margin-top:4px;">
+                <?= $totalDtmf > 0 ? number_format($totalOther / $totalDtmf * 100, 1) . '% of responses' : '—' ?>
             </div>
         </div>
 
     </div>
 
-    <?php if ($totalCalls > 0): ?>
-        <!-- YES / NO proportion bar -->
-        <?php
-        $yesPct = $totalCalls > 0 ? round($totalYes / $totalCalls * 100, 1) : 0;
-        $noPct  = $totalCalls > 0 ? round($totalNo  / $totalCalls * 100, 1) : 0;
-        ?>
+    <?php
+    $totalDtmf = $totalYes + $totalNo + $totalOther;
+    if ($totalDtmf > 0):
+        $yesPct   = round($totalYes   / $totalDtmf * 100, 1);
+        $noPct    = round($totalNo    / $totalDtmf * 100, 1);
+        $otherPct = round($totalOther / $totalDtmf * 100, 1);
+    ?>
+        <!-- Response proportion bar -->
         <div class="mt-4">
             <div style="font-size:13px; font-weight:700; margin-bottom:6px; color:var(--muted);">
                 RESPONSE BREAKDOWN
@@ -562,27 +649,26 @@ $digitLabel = static function (string $digit): string {
                         <?= $noPct >= 8 ? "NO {$noPct}%" : '' ?>
                     </div>
                 <?php endif; ?>
-                <?php
-                $otherPct = max(0, 100 - $yesPct - $noPct);
-                if ($otherPct > 0):
-                ?>
+                <?php if ($otherPct > 0): ?>
                     <div style="
-                        flex:1;
-                        background:#cbd5e1;
-                        color:#344054;
+                        width:<?= $otherPct ?>%;
+                        background:#f59e0b;
+                        color:white;
                         display:flex;
                         align-items:center;
                         justify-content:center;
+                        transition:width .3s;
+                        min-width:<?= $otherPct > 8 ? '0' : '44px' ?>;
                     ">
                         <?= $otherPct >= 8 ? "Other {$otherPct}%" : '' ?>
                     </div>
                 <?php endif; ?>
             </div>
             <div style="display:flex; gap:16px; margin-top:8px; font-size:12px; color:var(--muted);">
-                <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--ok);margin-right:4px;"></span>YES</span>
-                <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--danger);margin-right:4px;"></span>NO</span>
-                <?php if ($otherPct > 0): ?>
-                    <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#cbd5e1;margin-right:4px;"></span>Other digits</span>
+                <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--ok);margin-right:4px;"></span>YES (<?= number_format($totalYes) ?>)</span>
+                <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--danger);margin-right:4px;"></span>NO (<?= number_format($totalNo) ?>)</span>
+                <?php if ($totalOther > 0): ?>
+                    <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#f59e0b;margin-right:4px;"></span>Others (<?= number_format($totalOther) ?>)</span>
                 <?php endif; ?>
             </div>
         </div>

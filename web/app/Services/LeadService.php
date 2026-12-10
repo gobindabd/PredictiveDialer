@@ -102,6 +102,35 @@ class LeadService
         );
     }
 
+    public function resetFailedLeads(int $campaignId): int
+    {
+        $this->closeStaleCallsForCampaign($campaignId);
+
+        return $this->db->execute(
+            <<<'SQL'
+            UPDATE leads
+            SET status = 'pending',
+                attempts = 0,
+                next_attempt_at = NULL,
+                last_dialed_at = NULL,
+                completed_at = NULL,
+                last_disposition = NULL,
+                locked_by = NULL,
+                locked_at = NULL,
+                updated_at = NOW()
+            WHERE campaign_id = ?
+              AND status = 'failed'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM calls
+                  WHERE calls.lead_id = leads.id
+                    AND calls.status IN ('initiated','ringing','answered','playing_prompt','collecting_dtmf')
+              )
+            SQL,
+            [$campaignId]
+        );
+    }
+
     public function resetCampaignTerminalLeads(int $campaignId): int
     {
         $this->closeStaleCallsForCampaign($campaignId);
