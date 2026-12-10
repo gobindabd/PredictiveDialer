@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Core\Database;
 use App\Core\Validator;
 use RuntimeException;
+use PDOException;
 
 class CsvLeadImportService
 {
@@ -14,6 +15,15 @@ class CsvLeadImportService
 
     public function validateAndImport(int $campaignId, int $importId, string $filePath): array
     {
+        $probe = fopen($filePath, 'rb');
+        if (!$probe) {
+            throw new RuntimeException('Unable to open CSV file.');
+        }
+        $signature = fread($probe, 4);
+        fclose($probe);
+        if (str_starts_with($signature, 'PK') || $signature === "\xD0\xCF\x11\xE0") {
+            throw new RuntimeException('This is an Excel workbook, not a CSV file. In Excel, choose Save As > CSV UTF-8 (Comma delimited), then upload the saved file. Renaming the file extension does not convert it.');
+        }
         $handle = fopen($filePath, 'r');
         if (!$handle) {
             throw new RuntimeException('Unable to open CSV file.');
@@ -21,13 +31,15 @@ class CsvLeadImportService
 
         $header = fgetcsv($handle);
         if (!$header) {
+            fclose($handle);
             throw new RuntimeException('CSV file is empty.');
         }
 
         $map = $this->mapHeader($header);
         if (!isset($map['phone_number'])) {
             $this->recordError($importId, 1, 'phone_number', null, 'Phone number column is required.');
-            return ['valid' => 0, 'invalid' => 1, 'total' => 0];
+            fclose($handle);
+            throw new RuntimeException('Phone number column is required. Use phone_number, first_name, last_name as the CSV header.');
         }
 
         $valid = 0;
@@ -63,7 +75,10 @@ class CsvLeadImportService
                             [$campaignId, $importId, $rawPhone, $normalized, $firstName, $lastName]
                         );
                         $valid++;
-                    } catch (\Throwable) {
+                    } catch (PDOException $e) {
+                        if ((int) ($e->errorInfo[1] ?? 0) !== 1062) {
+                            throw $e;
+                        }
                         $invalid++;
                         $this->recordError($importId, $rowNumber, 'phone_number', $rawPhone, 'Duplicate number for this campaign.');
                     }
@@ -90,7 +105,8 @@ class CsvLeadImportService
     {
         $map = [];
         foreach ($header as $index => $name) {
-            $key = strtolower(trim((string) $name));
+            $key = strtolower(trim(str_replace("\xEF\xBB\xBF", '', (string) $name)));
+            $key = preg_replace('/[\s-]+/', '_', $key);
             if (in_array($key, ['phone','phone_number','number','mobile','msisdn'], true)) {
                 $map['phone_number'] = $index;
             } elseif (in_array($key, ['first_name','firstname','first'], true)) {

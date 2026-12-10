@@ -3,7 +3,7 @@ exten => _X.,1,NoOp(Predictive outbound to ${EXTEN} via ${TRUNK_NAME})
  same => n,Set(__CALL_ID=${CALL_ID})
  same => n,Set(__LEAD_ID=${LEAD_ID})
  same => n,Set(__CAMPAIGN_ID=${CAMPAIGN_ID})
- same => n,Dial(PJSIP/${EXTEN}@${TRUNK_NAME},30,g)
+ same => n,Dial(PJSIP/${EXTEN}@${TRUNK_NAME},45,g)
  same => n,Hangup()
 
 [predictive-call]

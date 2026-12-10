@@ -16,6 +16,8 @@ class AmiClient
      * into a new session.
      */
     private string $buffer = '';
+    private float $lastPingAt = 0.0;
+    private ?string $pendingPing = null;
 
     public function __construct(
         private string $host,
@@ -31,17 +33,23 @@ class AmiClient
             "tcp://{$this->host}:{$this->port}",
             $errno,
             $error,
-            10,
+            3,
             STREAM_CLIENT_CONNECT
         );
 
         if (!$this->socket) {
+            $this->socket = null;
             throw new RuntimeException("AMI connection failed: {$error}");
         }
 
         // Read (and discard) the AMI banner line before sending commands.
         stream_set_blocking($this->socket, true);
-        fgets($this->socket);
+        stream_set_timeout($this->socket, 3);
+        if (fgets($this->socket) === false) {
+            fclose($this->socket);
+            $this->socket = null;
+            throw new RuntimeException('AMI banner timed out or connection closed.');
+        }
 
         stream_set_blocking($this->socket, false);
         $this->sendAction([
@@ -78,6 +86,10 @@ class AmiClient
                 'AMI authentication failed. Check AMI username/password in .env and manager.conf.'
             );
         }
+        $boundary = strpos($loginBuf, "\r\n\r\n");
+        $this->buffer = substr($loginBuf, $boundary + 4);
+        $this->lastPingAt = 0.0;
+        $this->pendingPing = null;
     }
 
     public function close(): void
@@ -85,13 +97,16 @@ class AmiClient
         // Always clear the buffer so stale events from the dead connection
         // are never replayed into the next session after reconnect().
         $this->buffer = '';
+        $this->pendingPing = null;
 
         if ($this->socket) {
             try {
                 $this->sendAction(['Action' => 'Logoff']);
             } catch (\Throwable) {
             }
-            fclose($this->socket);
+            if (is_resource($this->socket)) {
+                fclose($this->socket);
+            }
             $this->socket = null;
         }
     }
@@ -104,7 +119,27 @@ class AmiClient
 
     public function isConnected(): bool
     {
-        return $this->socket !== null;
+        return is_resource($this->socket) && !feof($this->socket);
+    }
+
+    public function checkHeartbeat(): void
+    {
+        if (!$this->isConnected()) {
+            throw new RuntimeException('AMI disconnected.');
+        }
+        $now = microtime(true);
+        if ($this->pendingPing !== null) {
+            if ($now - $this->lastPingAt >= 15) {
+                $this->close();
+                throw new RuntimeException('AMI heartbeat timed out; reconnect required.');
+            }
+            return;
+        }
+        if ($now - $this->lastPingAt >= 15) {
+            $this->pendingPing = 'health-' . bin2hex(random_bytes(8));
+            $this->lastPingAt = $now;
+            $this->sendAction(['Action' => 'Ping', 'ActionID' => $this->pendingPing]);
+        }
     }
 
     public function originate(
@@ -114,7 +149,7 @@ class AmiClient
         string $extension,
         int    $priority,
         array  $variables,
-        int    $timeoutMs = 30000
+        int    $timeoutMs = 45000
     ): void {
         $pairs = [];
         foreach ($variables as $key => $value) {
@@ -205,6 +240,12 @@ class AmiClient
             $raw           = substr($this->buffer, 0, $pos);
             $this->buffer  = substr($this->buffer, $pos + 4);
             $event         = $this->parseMessage($raw);
+            if ($this->pendingPing !== null
+                && ($event['ActionID'] ?? null) === $this->pendingPing
+                && ($event['Ping'] ?? null) === 'Pong') {
+                $this->pendingPing = null;
+                continue;
+            }
             if ($event) {
                 $events[] = $event;
             }

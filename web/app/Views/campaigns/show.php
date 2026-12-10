@@ -134,7 +134,8 @@ document.querySelectorAll('.campaign-api-form').forEach(function (form) {
         <div class="actions">
             <label>
                 <span>CSV file</span>
-                <input type="file" name="csv_file" accept=".csv" required>
+                <input type="file" name="csv_file" accept=".csv,text/csv" required>
+                <p class="subtle mt-2">In Excel, use Save As &gt; CSV UTF-8 (Comma delimited). Renaming an Excel workbook to .csv does not convert it.</p>
             </label>
             <button type="submit">Upload leads</button>
         </div>

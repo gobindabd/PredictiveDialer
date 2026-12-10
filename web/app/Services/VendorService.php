@@ -115,7 +115,7 @@ class VendorService
 
             $content .= sprintf("[%s]\n", $regId);
             $content .= "type=registration\n";
-            $content .= sprintf("outbound_auth=%s\n", $fileAuthId);
+            $content .= sprintf("outbound_auth=%s\n", $authId);
             $content .= sprintf("server_uri=sip:%s\n", $domain);
             $content .= sprintf("client_uri=sip:%s@%s\n", $username, $domain);
             $content .= sprintf("contact_user=%s\n", $username);

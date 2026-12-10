@@ -44,7 +44,6 @@ class PhpDialerEngine
     public function run(): void
     {
         $this->heartbeat('starting');
-        $this->ami->connect();
 
         while ($this->running) {
             try {
@@ -53,6 +52,8 @@ class PhpDialerEngine
                     $this->ami->reconnect();
                 }
 
+                $this->ami->checkHeartbeat();
+
                 // ── Drain AMI events FIRST ────────────────────────────────────
                 // Process all pending events (Hangup, OriginateResponse, etc.)
                 // before running the state machine so that dialCapacity(),
@@ -60,6 +61,10 @@ class PhpDialerEngine
                 // see up-to-date call states.  Use 0-second timeout — just drain
                 // whatever is already in the socket buffer without waiting.
                 $this->processAmiEvents(0.0);
+
+                if (!$this->ami->isConnected()) {
+                    throw new \RuntimeException('AMI disconnected while reading events; reconnecting before dialing.');
+                }
 
                 $this->heartbeat('running');
                 $this->activateDueCampaigns();
@@ -118,6 +123,10 @@ class PhpDialerEngine
 
             $leads = $this->leaseLeads((int) $campaign['id'], $capacity);
             foreach ($leads as $lead) {
+                if (!$this->ami->isConnected()) {
+                    $this->releaseLead((int) $lead['id']);
+                    continue;
+                }
                 $this->originateLead($campaign, $lead);
             }
         }
@@ -181,6 +190,11 @@ class PhpDialerEngine
         $number = ($vendor['dial_prefix'] ?? '') . $lead['normalized_phone'];
         $actionId = bin2hex(random_bytes(16));
         $promptFile = $this->promptFile($campaign['audio_prompt_id'] ?? null);
+
+        if (!$this->ami->isConnected()) {
+            $this->releaseLead((int) $lead['id']);
+            return;
+        }
 
         $callId = $this->db->insert(
             <<<'SQL'
@@ -469,7 +483,7 @@ class PhpDialerEngine
         // ── 1. Unanswered calls stuck in initiated/ringing ────────────────────
         // 'initiated' = Originate sent, no OriginateResponse yet.
         // 'ringing'   = OriginateResponse received, waiting for SIP answer.
-        // Dial() timeout in the dialplan is 30 s; 90 s gives a generous buffer
+        // Dial() timeout in the dialplan is 45 s; 90 s gives a generous buffer
         // before we declare the call failed and free the capacity slot.
         $this->db->execute(
             <<<'SQL'
